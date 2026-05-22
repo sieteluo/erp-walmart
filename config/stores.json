@@ -1,0 +1,14 @@
+[
+  {
+    "store_code": "WM_US_001",
+    "store_name": "Walmart-YM",
+    "platform": "Walmart",
+    "enabled": true
+  },
+  {
+    "store_code": "WM_US_002",
+    "store_name": "Walmart-peluomoz",
+    "platform": "Walmart",
+    "enabled": true
+  }
+]
