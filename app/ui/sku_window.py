@@ -678,7 +678,7 @@ class SkuWindow(QWidget):
             else:
                 widget.clear()
         if "exchange_rate" in self.form_inputs:
-            self.form_inputs["exchange_rate"].setText("7")
+            self.form_inputs["exchange_rate"].setText("6.6")
         if "platform_commission_rate" in self.form_inputs:
             self.form_inputs["platform_commission_rate"].setText("0.15")
         if "ad_rate" in self.form_inputs:

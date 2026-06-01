@@ -107,7 +107,10 @@ class AdService:
         return "取消" in value or "cancelled" in value or "canceled" in value
 
     @staticmethod
-    def _deduped_ad_data_cte() -> str:
+    def _deduped_ad_data_cte(include_keyword_performance: bool = False) -> str:
+        source_filter = ""
+        if not include_keyword_performance:
+            source_filter = "WHERE COALESCE(d.source_file, '') NOT LIKE '%KeywordPerformance%'"
         return """
             WITH ranked_ad_data AS (
                 SELECT
@@ -117,18 +120,21 @@ class AdService:
                             d.store_code,
                             d.report_date,
                             COALESCE(d.item_id, ''),
-                            COALESCE(d.sku, ''),
                             COALESCE(d.campaign_id, '')
-                        ORDER BY COALESCE(d.created_at, '') DESC, d.id DESC
+                        ORDER BY
+                            CASE WHEN TRIM(COALESCE(d.sku, '')) <> '' THEN 1 ELSE 0 END DESC,
+                            COALESCE(d.created_at, '') DESC,
+                            d.id DESC
                     ) AS rn
                 FROM ad_data d
+                {source_filter}
             ),
             latest_ad_data AS (
                 SELECT *
                 FROM ranked_ad_data
                 WHERE rn = 1
             )
-        """
+        """.format(source_filter=source_filter)
 
     @serialized_write(lambda self, file_path, store_code, store_name: f"import_ad_report:{store_code}")
     def import_ad_report(self, file_path: str, store_code: str, store_name: str) -> dict:
@@ -334,7 +340,7 @@ class AdService:
                               WHERE newer.store_code = d.store_code
                                 AND newer.report_date = d.report_date
                                 AND COALESCE(newer.item_id, '') = COALESCE(d.item_id, '')
-                                AND COALESCE(newer.sku, '') = COALESCE(d.sku, '')
+                                AND COALESCE(newer.campaign_id, '') = COALESCE(d.campaign_id, '')
                                 AND COALESCE(newer_batch.created_at, '') > COALESCE(b.created_at, '')
                           )
                     ), 0) AS replaced_row_count

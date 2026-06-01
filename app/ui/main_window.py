@@ -663,7 +663,7 @@ class MainWindow(QMainWindow):
         self.order_detail_controller.on_order_selected()
 
     def update_selection_summary_status(self, base_text: str = ""):
-        set_status_with_selection_summary(self.status_label, base_text, self.order_table)
+        self.status_label.setText(base_text)
 
     def on_save_order_correction(self):
         self.order_detail_controller.on_save_order_correction()

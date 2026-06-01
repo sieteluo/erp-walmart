@@ -87,6 +87,7 @@ class AdWindow(QWidget):
         self.task_runner = TaskRunner(self)
         self.detail_rows = []
         self.summary_rows = []
+        self.summary_row_map = {}
 
         self._build_ui()
         self._load_store_options()
@@ -236,10 +237,18 @@ class AdWindow(QWidget):
         self.summary_table.setColumnCount(len(self.SUMMARY_HEADERS))
         self.summary_table.setHorizontalHeaderLabels(self.SUMMARY_HEADERS)
         self.summary_table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.summary_table.setSelectionBehavior(QTableWidget.SelectItems)
+        self.summary_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.summary_table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.summary_table.setAlternatingRowColors(True)
         self.summary_table.setSortingEnabled(True)
+        self.summary_table.setStyleSheet(
+            "QTableWidget::item:selected {"
+            " background-color: #bfdbfe;"
+            " color: #0f172a;"
+            " border-top: 1px solid #60a5fa;"
+            " border-bottom: 1px solid #60a5fa;"
+            "}"
+        )
         self.summary_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         center_layout.addWidget(self.summary_table, 6)
 
@@ -255,7 +264,9 @@ class AdWindow(QWidget):
         info_layout = QVBoxLayout(info_panel)
         info_layout.setContentsMargins(12, 12, 12, 12)
         info_layout.setSpacing(8)
-        info_layout.addWidget(QLabel("\u9009\u4e2d\u5e7f\u544a\u4fe1\u606f"))
+        self.info_title_label = QLabel("\u9009\u4e2d\u5e7f\u544a\u4fe1\u606f")
+        self.info_title_label.setStyleSheet("QLabel { font-weight: 700; color: #1d4ed8; }")
+        info_layout.addWidget(self.info_title_label)
 
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -467,6 +478,17 @@ class AdWindow(QWidget):
             item.setData(Qt.UserRole, sort_value)
         return item
 
+    def _summary_row_from_table_row(self, row_index: int) -> dict | None:
+        if row_index < 0:
+            return None
+        item = self.summary_table.item(row_index, 0)
+        if item is None:
+            return None
+        row_key = item.data(Qt.UserRole + 1)
+        if not row_key:
+            return None
+        return self.summary_row_map.get(tuple(row_key))
+
     @staticmethod
     def _get_suggestion_colors(suggestion: str):
         mapping = {
@@ -519,7 +541,10 @@ class AdWindow(QWidget):
     def _render_summary_table(self):
         self.summary_table.setSortingEnabled(False)
         self.summary_table.setRowCount(len(self.summary_rows))
+        self.summary_row_map = {}
         for row_idx, row in enumerate(self.summary_rows):
+            row_key = self._summary_key(row)
+            self.summary_row_map[row_key] = row
             values = [
                 self._make_item(row.get("store_name", ""), row.get("store_name", "")),
                 self._make_item(row.get("sku", ""), row.get("sku", "")),
@@ -546,6 +571,7 @@ class AdWindow(QWidget):
                 self._make_item(row.get("action_detail", ""), row.get("action_detail", "")),
             ]
             for col_idx, item in enumerate(values):
+                item.setData(Qt.UserRole + 1, row_key)
                 self.summary_table.setItem(row_idx, col_idx, item)
 
             bg_color, fg_color = self._get_status_colors(row.get("status_flag", ""))
@@ -564,6 +590,7 @@ class AdWindow(QWidget):
         self.summary_table.setSortingEnabled(True)
 
     def _clear_info_panel(self):
+        self.info_title_label.setText("选中广告信息")
         for label in (
             self.info_store,
             self.info_sku,
@@ -592,11 +619,24 @@ class AdWindow(QWidget):
             self._clear_info_panel()
             set_status_with_selection_summary(self.status_label, "", self.summary_table)
             return
-        row = self.summary_rows[selected_items[0].row()]
+        row_index = self.summary_table.currentRow()
+        if row_index < 0:
+            row_index = selected_items[0].row()
+        row = self._summary_row_from_table_row(row_index)
+        if not row:
+            self._clear_info_panel()
+            set_status_with_selection_summary(self.status_label, "", self.summary_table)
+            return
         self.info_store.setText(str(row.get("store_name", "") or "-"))
         self.info_sku.setText(str(row.get("sku", "") or "-"))
         self.info_name_cn.setText(str(row.get("product_name_cn", "") or "-"))
         self.info_item_id.setText(str(row.get("item_id", "") or "-"))
+        sku_text = str(row.get("sku", "") or "").strip()
+        item_id_text = str(row.get("item_id", "") or "").strip()
+        title_suffix = sku_text or item_id_text or "-"
+        if sku_text and item_id_text:
+            title_suffix = f"{sku_text} / {item_id_text}"
+        self.info_title_label.setText(f"选中广告信息 · {title_suffix}")
         self.info_status.setText(str(row.get("status_flag", "") or "-"))
         self.info_suggestion.setText(str(row.get("suggestion", "") or "-"))
         self.info_roas.setText(f"{float(row.get('roas', 0) or 0):.2f}")
@@ -636,7 +676,13 @@ class AdWindow(QWidget):
         if not selected:
             QMessageBox.information(self, "\u63d0\u793a", "\u8bf7\u5148\u9009\u4e2d\u4e00\u6761\u5e7f\u544a\u6c47\u603b\u8bb0\u5f55\u3002")
             return
-        row = self.summary_rows[selected[0].row()]
+        row_index = self.summary_table.currentRow()
+        if row_index < 0:
+            row_index = selected[0].row()
+        row = self._summary_row_from_table_row(row_index)
+        if not row:
+            QMessageBox.information(self, "\u63d0\u793a", "\u5f53\u524d\u9009\u4e2d\u884c\u65e0\u6cd5\u89e3\u6790\u5bf9\u5e94\u7684\u5e7f\u544a\u8bb0\u5f55\u3002")
+            return
         text = "\n".join(
             [
                 f"\u5e97\u94fa\uff1a{row.get('store_name', '')}",

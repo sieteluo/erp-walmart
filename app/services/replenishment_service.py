@@ -1217,7 +1217,14 @@ class ReplenishmentService:
                     COALESCE(iw.final_arrival_date, '') AS final_arrival_date,
                     ROUND(COALESCE(sm.platform_gross_margin, 0), 4) AS gross_margin_rate,
                     ROUND(COALESCE(iw.available_units, 0), 2) AS wfs_available_qty,
-                    ROUND(COALESCE(iw.wfs_inbound_units, iw.inbound_units, 0) + COALESCE(iw.manual_inbound_units, 0), 2) AS wfs_inbound_qty,
+                    ROUND(
+                        CASE
+                            WHEN COALESCE(iw.manual_inbound_units, 0) <> 0
+                                THEN COALESCE(iw.manual_inbound_units, 0)
+                            ELSE COALESCE(iw.wfs_inbound_units, iw.inbound_units, 0)
+                        END,
+                        2
+                    ) AS wfs_inbound_qty,
                     ROUND(COALESCE(iw.overseas_warehouse_qty, 0), 2) AS overseas_warehouse_qty,
                     ROUND(COALESCE(iw.local_available_qty, 0), 2) AS domestic_available_qty,
                     0 AS carton_qty,
@@ -1287,6 +1294,7 @@ class ReplenishmentService:
                   ON (COALESCE(TRIM(ad.sku), '') <> '' AND ad.sku = sm.sku)
                   OR (COALESCE(TRIM(ad.sku), '') = '' AND COALESCE(TRIM(ad.item_id), '') <> '' AND ad.item_id = sm.product_id)
                 WHERE ad.report_date BETWEEN ? AND ?
+                  AND COALESCE(ad.source_file, '') NOT LIKE '%KeywordPerformance%'
                   AND COALESCE(NULLIF(TRIM(ad.sku), ''), sm.sku, '') <> ''
             """
             params: list[Any] = [self._date_text(start_day), self._date_text(end_day)]

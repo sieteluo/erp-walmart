@@ -24,6 +24,8 @@ logs/
 tmp_excel/
 tmp_images/
 
+D__walmart_erp_tmp_excel_*-api.json
+
 shipping/0316*/
 shipping/forwarder_docs/
 shipping/*.xlsx

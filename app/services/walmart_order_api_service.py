@@ -380,6 +380,78 @@ class WalmartOrderApiService:
 
         return rows
 
+    def fetch_listing_quality_items_by_query(
+        self,
+        config: dict,
+        field: str,
+        values: list[str],
+        limit: int = 200,
+        progress_callback=None,
+    ) -> list[dict]:
+        base_url = str(config.get("base_url", "https://marketplace.walmartapis.com")).strip().rstrip("/")
+        if not base_url:
+            raise ValueError("API URL cannot be empty.")
+
+        field = str(field or "").strip()
+        if field not in {"sku", "itemId"}:
+            raise ValueError("Listing Quality query field must be sku or itemId.")
+
+        normalized_values = []
+        for value in values or []:
+            text = str(value or "").strip()
+            if text and text not in normalized_values:
+                normalized_values.append(text)
+        if not normalized_values:
+            return []
+
+        headers = self._build_headers(config)
+        headers["WM_SEC.ACCESS_TOKEN"] = self._get_access_token(config)
+        rows: list[dict] = []
+        batch_size = min(max(int(limit or 200), 1), 200)
+
+        for start in range(0, len(normalized_values), batch_size):
+            batch = normalized_values[start:start + batch_size]
+            query = {"limit": batch_size}
+            url = f"{base_url}/v3/insights/items/listingQuality/items?{parse.urlencode(query)}"
+            try:
+                data = self._request_json_with_body(
+                    url,
+                    headers,
+                    payload={"query": {"field": field, "value": ",".join(batch)}},
+                )
+            except ValueError as exc:
+                if self._is_rate_limit_error(str(exc)):
+                    if progress_callback is not None:
+                        progress_callback(
+                            {
+                                "stage": "fetch_listing_quality_query",
+                                "message": (
+                                    f"Listing Quality API rate limit reached during {field} backfill. "
+                                    f"Fetched {len(rows)} targeted rows before stopping."
+                                ),
+                            }
+                        )
+                    return rows
+                raise
+
+            payload = data.get("payload", []) or []
+            if not isinstance(payload, list):
+                payload = []
+            rows.extend(payload)
+
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "stage": "fetch_listing_quality_query",
+                        "message": f"Fetching listing quality by {field}: {min(start + len(batch), len(normalized_values))} / {len(normalized_values)}",
+                        "current": min(start + len(batch), len(normalized_values)),
+                        "total": len(normalized_values),
+                    }
+                )
+            time.sleep(3.0)
+
+        return rows
+
     def fetch_wfs_inventory_log(
         self,
         config: dict,

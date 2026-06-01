@@ -927,7 +927,7 @@ class DashboardWidget(QWidget):
                 str(option.get("color", "#0ea5e9")),
                 str(option.get("type", "number")),
             )
-            if key in {"gmv", "orders", "ad_spend", "tacos", "profit"} and base_trends is not None:
+            if key in {"gmv", "orders", "units", "ad_spend", "tacos", "profit"} and base_trends is not None:
                 chart.set_rows(base_trends)
             else:
                 chart.set_rows(self.dashboard_service.get_chart_series(key, self._current_scope(), days=14))

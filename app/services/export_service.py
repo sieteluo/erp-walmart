@@ -62,7 +62,7 @@ class ExportService:
 
     @classmethod
     def _net_profit_usd_from_row(cls, row: dict) -> float:
-        exchange_rate = cls._safe_float(row.get("exchange_rate")) or 7.0
+        exchange_rate = cls._safe_float(row.get("exchange_rate")) or 6.6
         return round(cls._safe_float(row.get("net_profit_rmb")) / exchange_rate, 2)
 
     @staticmethod

@@ -16,7 +16,7 @@ from app.utils.sku_helper import is_valid_sku_format, normalize_sku_token
 
 
 class SkuService:
-    DEFAULT_EXCHANGE_RATE = 7.0
+    DEFAULT_EXCHANGE_RATE = 6.6
     DEFAULT_AD_RATE = 0.07
     DEFAULT_PLATFORM_COMMISSION_RATE = 0.15
     HISTORY_ORDER_DAYS = 90
@@ -513,6 +513,147 @@ class SkuService:
             )
         return options
 
+    def _listing_sync_store_label(self, cursor, store_code: str) -> str:
+        cursor.execute(
+            """
+            SELECT store_name
+            FROM stores
+            WHERE store_code = ?
+            LIMIT 1
+            """,
+            (store_code,),
+        )
+        row = cursor.fetchone()
+        store_name = self._safe_str(row["store_name"] if row else "")
+        return f"{store_name} ({store_code})" if store_name else store_code
+
+    def _find_listing_quality_target_sku(
+        self,
+        cursor,
+        raw_sku: str,
+        raw_item_id: str,
+        store_code: str,
+        store_label: str,
+    ) -> str:
+        store_values = [store_label, store_code, ""]
+        if raw_sku:
+            for store_value in store_values:
+                cursor.execute(
+                    """
+                    SELECT sku
+                    FROM sku_master
+                    WHERE sku = ?
+                      AND COALESCE(store, '') = ?
+                    LIMIT 1
+                    """,
+                    (raw_sku, store_value),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return str(row["sku"]).strip()
+
+        if raw_item_id:
+            for store_value in store_values:
+                cursor.execute(
+                    """
+                    SELECT sku
+                    FROM sku_master
+                    WHERE product_id = ?
+                      AND COALESCE(store, '') = ?
+                    LIMIT 1
+                    """,
+                    (raw_item_id, store_value),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return str(row["sku"]).strip()
+
+        return ""
+
+    def _create_listing_quality_sku_stub(
+        self,
+        cursor,
+        item: dict,
+        raw_sku: str,
+        raw_item_id: str,
+        store_label: str,
+        now_str: str,
+    ) -> str:
+        if not raw_sku:
+            return ""
+
+        cursor.execute("SELECT sku FROM sku_master WHERE sku = ? LIMIT 1", (raw_sku,))
+        if cursor.fetchone():
+            return ""
+
+        product_name = self._safe_str(item.get("productName"))
+        category_name = self._safe_str(item.get("categoryName"))
+        cursor.execute(
+            """
+            INSERT INTO sku_master (
+                sku,
+                product_id,
+                product_name,
+                product_name_en,
+                store,
+                primary_category_path,
+                exchange_rate,
+                platform_commission_rate,
+                ad_rate,
+                return_rate,
+                is_active,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            """,
+            (
+                raw_sku,
+                raw_item_id,
+                product_name,
+                product_name,
+                store_label,
+                category_name,
+                self.DEFAULT_EXCHANGE_RATE,
+                self.DEFAULT_PLATFORM_COMMISSION_RATE,
+                self.DEFAULT_AD_RATE,
+                self.get_last_month_return_rate(),
+                now_str,
+                now_str,
+            ),
+        )
+        return raw_sku
+
+    def _listing_quality_target_item_ids(self, cursor, store_code: str, store_label: str) -> list[str]:
+        cursor.execute(
+            """
+            SELECT DISTINCT sm.product_id
+            FROM sku_master sm
+            WHERE COALESCE(sm.product_id, '') <> ''
+              AND (
+                  COALESCE(sm.store, '') IN (?, ?)
+                  OR EXISTS (
+                      SELECT 1
+                      FROM inventory_wfs iw
+                      WHERE iw.sku = sm.sku
+                        AND iw.store_code = ?
+                        AND (
+                            COALESCE(iw.total_available_qty, 0) > 0
+                            OR COALESCE(iw.wfs_inbound_units, iw.inbound_units, 0) > 0
+                        )
+                  )
+              )
+            ORDER BY sm.product_id
+            """,
+            (store_label, store_code, store_code),
+        )
+        item_ids = []
+        for row in cursor.fetchall():
+            item_id = self._normalize_product_id(row["product_id"])
+            if item_id and item_id not in item_ids:
+                item_ids.append(item_id)
+        return item_ids
+
     @staticmethod
     def _extract_listing_score_value(values: list[dict], target_name: str) -> float:
         target = str(target_name or "").strip().lower()
@@ -572,34 +713,82 @@ class SkuService:
         if progress_callback is not None:
             progress_callback({"message": f"Connecting to the Walmart Listing Quality API: {store_code}"})
 
-        try:
-            items = self.walmart_api_service.fetch_listing_quality_items(config, progress_callback=progress_callback)
-        except Exception as exc:
-            message = str(exc)
-            if "429" in message or "REQUEST_THRESHOLD_VIOLATED" in message or "rate limit" in message.lower():
-                raise ValueError(
-                    "The Walmart Listing Quality API rate limit is still active for this store. "
-                    "Please wait 10-30 minutes before syncing this store again."
-                ) from exc
-            raise
-        if not items:
-            return {
-                "success": True,
-                "store_code": store_code,
-                "total_items": 0,
-                "matched_count": 0,
-                "updated_count": 0,
-                "unmatched_count": 0,
-                "message": f"Listing quality sync completed for {store_code}: API returned no data.",
-            }
-
         create_db_backup(f"sync_listing_quality_{store_code}")
         conn = get_connection()
         try:
             cursor = conn.cursor()
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            store_label = self._listing_sync_store_label(cursor, store_code)
+            items = []
+            default_count = 0
+            targeted_count = 0
+            target_item_ids = self._listing_quality_target_item_ids(cursor, store_code, store_label)
+            if target_item_ids:
+                if progress_callback is not None:
+                    progress_callback(
+                        {
+                            "stage": "fetch_listing_quality_query",
+                            "message": f"Backfilling Listing Quality for local WFS items: {len(target_item_ids)} Item IDs",
+                            "current": 0,
+                            "total": len(target_item_ids),
+                        }
+                    )
+                items = self.walmart_api_service.fetch_listing_quality_items_by_query(
+                    config,
+                    "itemId",
+                    target_item_ids,
+                    progress_callback=progress_callback,
+                )
+                targeted_count = len(items)
+
+            try:
+                default_items = self.walmart_api_service.fetch_listing_quality_items(config, progress_callback=progress_callback)
+                default_count = len(default_items)
+            except Exception as exc:
+                message = str(exc)
+                if "429" in message or "REQUEST_THRESHOLD_VIOLATED" in message or "rate limit" in message.lower():
+                    if not items:
+                        raise ValueError(
+                            "The Walmart Listing Quality API rate limit is still active for this store. "
+                            "Please wait 10-30 minutes before syncing this store again."
+                        ) from exc
+                    default_items = []
+                    if progress_callback is not None:
+                        progress_callback(
+                            {
+                                "stage": "fetch_listing_quality",
+                                "message": "Default Listing Quality list was rate limited; saving targeted WFS backfill results.",
+                            }
+                        )
+                else:
+                    raise
+
+            merged_items = {}
+            for item in items + default_items:
+                key = (
+                    self._normalize_product_id(item.get("itemId")),
+                    self._normalize_sku(item.get("sku")),
+                )
+                merged_items[key] = item
+            items = list(merged_items.values())
+
+            if not items:
+                conn.commit()
+                return {
+                    "success": True,
+                    "store_code": store_code,
+                    "total_items": 0,
+                    "default_count": default_count,
+                    "targeted_count": targeted_count,
+                    "matched_count": 0,
+                    "updated_count": 0,
+                    "created_count": 0,
+                    "unmatched_count": 0,
+                    "message": f"Listing quality sync completed for {store_code}: API returned no data.",
+                }
             matched_count = 0
             updated_count = 0
+            created_count = 0
             unmatched_count = 0
 
             for index, item in enumerate(items, 1):
@@ -615,17 +804,24 @@ class SkuService:
                         }
                     )
 
-                target_sku = ""
-                if raw_sku:
-                    cursor.execute("SELECT sku FROM sku_master WHERE sku = ?", (raw_sku,))
-                    row = cursor.fetchone()
-                    if row:
-                        target_sku = str(row["sku"]).strip()
-                if not target_sku and raw_item_id:
-                    cursor.execute("SELECT sku FROM sku_master WHERE product_id = ?", (raw_item_id,))
-                    row = cursor.fetchone()
-                    if row:
-                        target_sku = str(row["sku"]).strip()
+                target_sku = self._find_listing_quality_target_sku(
+                    cursor,
+                    raw_sku,
+                    raw_item_id,
+                    store_code,
+                    store_label,
+                )
+                if not target_sku:
+                    target_sku = self._create_listing_quality_sku_stub(
+                        cursor,
+                        item,
+                        raw_sku,
+                        raw_item_id,
+                        store_label,
+                        now_str,
+                    )
+                    if target_sku:
+                        created_count += 1
                 if not target_sku:
                     unmatched_count += 1
                     continue
@@ -691,13 +887,17 @@ class SkuService:
                 "success": True,
                 "store_code": store_code,
                 "total_items": len(items),
+                "default_count": default_count,
+                "targeted_count": targeted_count,
                 "matched_count": matched_count,
                 "updated_count": updated_count,
+                "created_count": created_count,
                 "unmatched_count": unmatched_count,
                 "message": (
                     f"Listing quality sync completed: {store_code}; "
-                    f"API returned {len(items)} rows, matched {matched_count}, "
-                    f"updated {updated_count}, unmatched {unmatched_count}"
+                    f"API returned {len(items)} rows "
+                    f"(default {default_count}, WFS backfill {targeted_count}), matched {matched_count}, "
+                    f"updated {updated_count}, created {created_count}, unmatched {unmatched_count}"
                 ),
             }
         except Exception as exc:
@@ -1362,7 +1562,7 @@ class SkuService:
                     COALESCE(sm.primary_image_url, '') AS primary_image_url,
                     COALESCE(sm.item_page_url, '') AS item_page_url,
                     ROUND(COALESCE(sm.platform_gross_margin, 0), 4) AS platform_gross_margin,
-                    ROUND(COALESCE(sm.net_profit_rmb, 0) / COALESCE(NULLIF(sm.exchange_rate, 0), 7), 2) AS net_profit_rmb,
+                    ROUND(COALESCE(sm.net_profit_rmb, 0) / COALESCE(NULLIF(sm.exchange_rate, 0), 6.6), 2) AS net_profit_rmb,
                     COALESCE(sm.is_active, 1) AS is_active,
                     sm.updated_at,
                     COALESCE((

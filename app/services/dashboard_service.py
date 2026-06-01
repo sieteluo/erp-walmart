@@ -210,6 +210,7 @@ class DashboardService:
         return [
             {"key": "gmv", "label": "GMV Trend", "type": "money", "color": "#16a34a"},
             {"key": "orders", "label": "Orders Trend", "type": "number", "color": "#0ea5e9"},
+            {"key": "units", "label": "Units Trend", "type": "number", "color": "#0284c7"},
             {"key": "ad_spend", "label": "Ad Spend Trend", "type": "money", "color": "#f97316"},
             {"key": "tacos", "label": "TACOS Trend", "type": "percent", "color": "#8b5cf6"},
             {"key": "profit", "label": "Operating Profit Trend", "type": "money", "color": "#14b8a6"},
@@ -903,7 +904,7 @@ class DashboardService:
 
     def get_chart_series(self, chart_key: str, store_scope: str = ALL_STORES, days: int = 14) -> list[dict]:
         key = str(chart_key or "").strip()
-        if key in {"gmv", "orders", "ad_spend", "tacos", "profit"}:
+        if key in {"gmv", "orders", "units", "ad_spend", "tacos", "profit"}:
             rows = self.get_dashboard_trends(store_scope=store_scope, days=days)
             return self._aggregate_chart_series_by_week(rows) if days >= 45 else rows
         if key in {"available_inventory", "inbound_inventory"}:
